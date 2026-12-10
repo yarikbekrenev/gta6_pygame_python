@@ -5,6 +5,7 @@ import sys
 import json
 import os
 import time
+import uuid
 
 pygame.init()
 
@@ -17,7 +18,7 @@ pygame.display.set_caption("GTA VI Python Prototype")
 clock = pygame.time.Clock()
 
 font_small = pygame.font.SysFont("consolas", 18)
-font_mid = pygame.font.SysFont("consolas", 28, bold=True)
+font_mid = pygame.font.SysFont("consolas", 24, bold=True)
 font_big = pygame.font.SysFont("consolas", 64, bold=True)
 
 BLACK = (0, 0, 0)
@@ -53,9 +54,11 @@ MAP_W, MAP_H = 60, 40
 world = [[0 for _ in range(MAP_W)] for _ in range(MAP_H)]
 traffic_lights = []
 
-SAVE_FILE_BASE = "savegame"
-SETTINGS_FILE = "settings.json"
+SAVE_DIR = "saves"
+if not os.path.exists(SAVE_DIR):
+    os.makedirs(SAVE_DIR)
 
+SETTINGS_FILE = "settings.json"
 DIFFICULTIES = ["Лёгкий", "Нормальный", "Сложный"]
 DIFFICULTY_INDEX = 1
 
@@ -95,11 +98,7 @@ def generate_city():
     traffic_lights = []
     for y in range(8, MAP_H, 8):
         for x in range(8, MAP_W, 8):
-            traffic_lights.append({
-                "x": x, "y": y,
-                "state": random.choice([0, 1]),
-                "timer": random.randint(0, 180)
-            })
+            traffic_lights.append({"x": x, "y": y, "state": random.choice([0, 1]), "timer": random.randint(0, 180)})
 
 def resolve_circle_rect(cx, cy, r, rx, ry, rw, rh):
     closest_x = max(rx, min(cx, rx + rw))
@@ -111,30 +110,23 @@ def resolve_circle_rect(cx, cy, r, rx, ry, rw, rh):
         if dist == 0:
             return cx - (rx + rw/2), cy - (ry + rh/2)
         overlap = r - dist
-        nx = dx / dist
-        ny = dy / dist
-        return cx + nx * overlap, cy + ny * overlap
+        return cx + (dx / dist) * overlap, cy + (dy / dist) * overlap
     return cx, cy
 
 def resolve_car_rect(car, rx, ry, rw, rh):
     c, s = math.cos(car.angle), math.sin(car.angle)
-    local_corners = [(-car.w/2, -car.h/2), (car.w/2, -car.h/2),
-                     (car.w/2, car.h/2), (-car.w/2, car.h/2)]
-    corners = []
-    for dx, dy in local_corners:
-        corners.append((car.x + dx*c - dy*s, car.y + dx*s + dy*c))
+    local_corners = [(-car.w/2, -car.h/2), (car.w/2, -car.h/2), (car.w/2, car.h/2), (-car.w/2, car.h/2)]
+    corners = [(car.x + dx*c - dy*s, car.y + dx*s + dy*c) for dx, dy in local_corners]
 
     push_x, push_y = 0, 0
     for px, py in corners:
         closest_x = max(rx, min(px, rx + rw))
         closest_y = max(ry, min(py, ry + rh))
-        dx = px - closest_x
-        dy = py - closest_y
+        dx, dy = px - closest_x, py - closest_y
         dist = math.hypot(dx, dy)
         if dist < 1.0:
             if dist == 0:
-                dx = px - (rx + rw/2)
-                dy = py - (ry + rh/2)
+                dx, dy = px - (rx + rw/2), py - (ry + rh/2)
                 dist = math.hypot(dx, dy) or 1
             overlap = 1.0 - dist
             push_x += (dx / dist) * overlap
@@ -148,32 +140,24 @@ def resolve_car_rect(car, rx, ry, rw, rh):
     return False
 
 def collides_wall(x, y, r):
-    min_tx = int((x - r) // TILE)
-    max_tx = int((x + r) // TILE)
-    min_ty = int((y - r) // TILE)
-    max_ty = int((y + r) // TILE)
+    min_tx, max_tx = int((x - r) // TILE), int((x + r) // TILE)
+    min_ty, max_ty = int((y - r) // TILE), int((y + r) // TILE)
     for ty in range(min_ty, max_ty + 1):
         for tx in range(min_tx, max_tx + 1):
-            if 0 <= tx < MAP_W and 0 <= ty < MAP_H:
-                if world[ty][tx] in (2, 3, 4, 5):
-                    rx, ry = tx * TILE, ty * TILE
-                    nx, ny = resolve_circle_rect(x, y, r, rx, ry, TILE, TILE)
-                    if nx != x or ny != y:
-                        return nx, ny, True
+            if 0 <= tx < MAP_W and 0 <= ty < MAP_H and world[ty][tx] in (2, 3, 4, 5):
+                nx, ny = resolve_circle_rect(x, y, r, tx * TILE, ty * TILE, TILE, TILE)
+                if nx != x or ny != y:
+                    return nx, ny, True
     return x, y, False
 
 def car_collides_wall(car):
-    min_tx = int((car.x - car.w) // TILE)
-    max_tx = int((car.x + car.w) // TILE)
-    min_ty = int((car.y - car.h) // TILE)
-    max_ty = int((car.y + car.h) // TILE)
+    min_tx, max_tx = int((car.x - car.w) // TILE), int((car.x + car.w) // TILE)
+    min_ty, max_ty = int((car.y - car.h) // TILE), int((car.y + car.h) // TILE)
     for ty in range(min_ty, max_ty + 1):
         for tx in range(min_tx, max_tx + 1):
-            if 0 <= tx < MAP_W and 0 <= ty < MAP_H:
-                if world[ty][tx] in (2, 3, 4, 5):
-                    rx, ry = tx * TILE, ty * TILE
-                    if resolve_car_rect(car, rx, ry, TILE, TILE):
-                        return True
+            if 0 <= tx < MAP_W and 0 <= ty < MAP_H and world[ty][tx] in (2, 3, 4, 5):
+                if resolve_car_rect(car, tx * TILE, ty * TILE, TILE, TILE):
+                    return True
     return False
 
 def get_road_dir(tx, ty):
@@ -187,26 +171,16 @@ def get_road_dir(tx, ty):
 
 def find_free_spot():
     while True:
-        x = random.randint(0, MAP_W - 1)
-        y = random.randint(0, MAP_H - 1)
-        if world[y][x] == 0 or world[y][x] == 1:
+        x, y = random.randint(0, MAP_W - 1), random.randint(0, MAP_H - 1)
+        if world[y][x] in (0, 1):
             return x * TILE + TILE//2, y * TILE + TILE//2
-
-def update_traffic_lights():
-    for tl in traffic_lights:
-        tl["timer"] -= 1
-        if tl["timer"] <= 0:
-            tl["state"] = 1 - tl["state"]
-            tl["timer"] = 180
 
 class Camera:
     def __init__(self):
-        self.x = 0
-        self.y = 0
-
-    def update(self, target_x, target_y):
-        self.x += (target_x - WIDTH // 2 - self.x) * 0.1
-        self.y += (target_y - HEIGHT // 2 - self.y) * 0.1
+        self.x, self.y = 0, 0
+    def update(self, tx, ty):
+        self.x += (tx - WIDTH // 2 - self.x) * 0.1
+        self.y += (ty - HEIGHT // 2 - self.y) * 0.1
         self.x = max(0, min(self.x, MAP_W * TILE - WIDTH))
         self.y = max(0, min(self.y, MAP_H * TILE - HEIGHT))
 
@@ -214,8 +188,7 @@ camera = Camera()
 
 class Player:
     def __init__(self, x, y):
-        self.x = x
-        self.y = y
+        self.x, self.y = x, y
         self.speed = 4
         self.radius = 12
         self.angle = 0
@@ -225,9 +198,10 @@ class Player:
         self.money = 500
         self.wanted = 0
         self.cooldown = 0
+        self.punch_cooldown = 0
         self.pistol_mag = 15
         self.pistol_mag_size = 15
-        self.pistol_reserve = 0
+        self.pistol_reserve = 30
         self.rifle_mag = 0
         self.rifle_mag_size = 30
         self.rifle_reserve = 0
@@ -242,8 +216,7 @@ class Player:
         self.reload_timer = 0
 
     def move(self, keys, dt):
-        if self.in_car:
-            return
+        if self.in_car: return
         dx = dy = 0
         if keys[pygame.K_w] or keys[pygame.K_UP]: dy -= 1
         if keys[pygame.K_s] or keys[pygame.K_DOWN]: dy += 1
@@ -252,81 +225,54 @@ class Player:
         if dx or dy:
             length = math.hypot(dx, dy)
             dx, dy = dx / length, dy / length
-            nx = self.x + dx * self.speed * dt * 60
-            ny = self.y + dy * self.speed * dt * 60
-            nx, ny, _ = collides_wall(nx, ny, self.radius)
+            nx, ny, _ = collides_wall(self.x + dx * self.speed * dt * 60, self.y + dy * self.speed * dt * 60, self.radius)
             self.x, self.y = nx, ny
             self.angle = math.atan2(dy, dx)
 
     def draw(self, surf, cam):
-        sx = self.x - cam.x
-        sy = self.y - cam.y
+        sx, sy = self.x - cam.x, self.y - cam.y
         pygame.draw.circle(surf, (0, 0, 0), (int(sx) + 2, int(sy) + 2), self.radius)
         pygame.draw.circle(surf, PLAYER_COLOR, (int(sx), int(sy)), self.radius)
         pygame.draw.circle(surf, WHITE, (int(sx), int(sy)), self.radius, 2)
-        hx = sx + math.cos(self.angle) * self.radius
-        hy = sy + math.sin(self.angle) * self.radius
+        hx, hy = sx + math.cos(self.angle) * self.radius, sy + math.sin(self.angle) * self.radius
         pygame.draw.line(surf, WHITE, (sx, sy), (hx, hy), 3)
 
     def get_ammo_display(self):
-        if self.weapon == 'pistol':
-            return f"{self.pistol_mag}/{self.pistol_mag_size}"
-        elif self.weapon == 'rifle':
-            return f"{self.rifle_mag}/{self.rifle_mag_size}"
-        elif self.weapon == 'rpg':
-            return f"{self.rockets}/{self.rocket_mag_size}"
-        elif self.weapon == 'grenade':
-            return f"{self.grenades}/{self.grenade_mag_size}"
+        if self.weapon == 'pistol': return f"{self.pistol_mag}/{self.pistol_mag_size}"
+        elif self.weapon == 'rifle': return f"{self.rifle_mag}/{self.rifle_mag_size}"
+        elif self.weapon == 'rpg': return f"{self.rockets}/{self.rocket_mag_size}"
+        elif self.weapon == 'grenade': return f"{self.grenades}/{self.grenade_mag_size}"
+        elif self.weapon == 'fist': return "∞"
         return ""
 
     def reload(self):
-        if self.weapon == 'pistol':
-            if self.pistol_reserve > 0 and self.pistol_mag < self.pistol_mag_size:
-                need = self.pistol_mag_size - self.pistol_mag
-                take = min(need, self.pistol_reserve)
-                self.pistol_mag += take
-                self.pistol_reserve -= take
-                self.reloading = True
-                self.reload_timer = 30
-        elif self.weapon == 'rifle':
-            if self.rifle_reserve > 0 and self.rifle_mag < self.rifle_mag_size:
-                need = self.rifle_mag_size - self.rifle_mag
-                take = min(need, self.rifle_reserve)
-                self.rifle_mag += take
-                self.rifle_reserve -= take
-                self.reloading = True
-                self.reload_timer = 45
+        if self.reloading: return
+        if self.weapon == 'pistol' and self.pistol_reserve > 0 and self.pistol_mag < self.pistol_mag_size:
+            take = min(self.pistol_mag_size - self.pistol_mag, self.pistol_reserve)
+            self.pistol_mag += take; self.pistol_reserve -= take
+            self.reloading, self.reload_timer = True, 30
+        elif self.weapon == 'rifle' and self.rifle_reserve > 0 and self.rifle_mag < self.rifle_mag_size:
+            take = min(self.rifle_mag_size - self.rifle_mag, self.rifle_reserve)
+            self.rifle_mag += take; self.rifle_reserve -= take
+            self.reloading, self.reload_timer = True, 45
 
     def to_dict(self):
-        return {
-            "x": self.x, "y": self.y, "health": self.health,
-            "money": self.money, "wanted": self.wanted,
-            "pistol_mag": self.pistol_mag, "pistol_reserve": self.pistol_reserve,
-            "rifle_mag": self.rifle_mag, "rifle_reserve": self.rifle_reserve,
-            "rockets": self.rockets, "grenades": self.grenades,
-            "medkits": self.medkits, "weapon": self.weapon,
-            "has_rifle": self.has_rifle
-        }
+        return {k: getattr(self, k) for k in ["x", "y", "health", "money", "wanted", "pistol_mag", "pistol_reserve", "rifle_mag", "rifle_reserve", "rockets", "grenades", "medkits", "weapon", "has_rifle"]}
 
     def from_dict(self, data):
-        self.x = data["x"]; self.y = data["y"]
-        self.health = data["health"]; self.money = data["money"]
-        self.wanted = data["wanted"]
-        self.pistol_mag = data["pistol_mag"]; self.pistol_reserve = data["pistol_reserve"]
-        self.rifle_mag = data["rifle_mag"]; self.rifle_reserve = data["rifle_reserve"]
-        self.rockets = data["rockets"]; self.grenades = data["grenades"]
-        self.medkits = data["medkits"]; self.weapon = data["weapon"]
-        self.has_rifle = data["has_rifle"]
+        for k, v in data.items():
+            if hasattr(self, k): setattr(self, k, v)
 
 class NPC:
     def __init__(self, x, y):
-        self.x = x
-        self.y = y
+        self.x, self.y = x, y
         self.speed = 1.5
         self.radius = 10
         self.color = random.choice(NPC_COLORS)
         self.dir = random.uniform(0, math.tau)
         self.timer = random.randint(60, 180)
+        self.health = 50
+        self.max_health = 50
 
     def update(self, dt, player):
         self.timer -= 1
@@ -335,41 +281,41 @@ class NPC:
             self.timer = random.randint(60, 180)
         
         if player.wanted >= 2:
-            dx = self.x - player.x
-            dy = self.y - player.y
+            dx, dy = self.x - player.x, self.y - player.y
             d = math.hypot(dx, dy)
             if d < 400:
                 self.dir = math.atan2(dy, dx)
                 self.speed = 4.0
-            else:
-                self.speed = 1.5
-        else:
-            self.speed = 1.5
+            else: self.speed = 1.5
+        else: self.speed = 1.5
 
         nx = self.x + math.cos(self.dir) * self.speed * dt * 60
         ny = self.y + math.sin(self.dir) * self.speed * dt * 60
         nx, ny, hit = collides_wall(nx, ny, self.radius)
-        if hit:
-            self.dir += math.pi + random.uniform(-1, 1)
+        if hit: self.dir += math.pi + random.uniform(-1, 1)
         self.x, self.y = nx, ny
 
     def draw(self, surf, cam):
-        sx = self.x - cam.x
-        sy = self.y - cam.y
+        sx, sy = self.x - cam.x, self.y - cam.y
         pygame.draw.circle(surf, (0, 0, 0), (int(sx)+1, int(sy)+1), self.radius)
         pygame.draw.circle(surf, self.color, (int(sx), int(sy)), self.radius)
         pygame.draw.circle(surf, BLACK, (int(sx), int(sy)), self.radius, 1)
+        
+        # Здоровье NPC
+        bar_w, bar_h = 20, 3
+        hp_w = int(bar_w * self.health / self.max_health)
+        pygame.draw.rect(surf, (100, 0, 0), (sx - bar_w//2, sy - self.radius - 8, bar_w, bar_h))
+        pygame.draw.rect(surf, (255, 0, 0), (sx - bar_w//2, sy - self.radius - 8, hp_w, bar_h))
 
 class Car:
     def __init__(self, x, y, is_traffic=False):
-        self.x = x
-        self.y = y
+        self.x, self.y = x, y
         self.angle = random.uniform(0, math.tau)
         self.speed = 0
-        self.max_speed = 6
+        self.steer = 0
+        self.max_speed = 7
         self.color = random.choice(CAR_COLORS)
-        self.w = 46
-        self.h = 24
+        self.w, self.h = 50, 26
         self.driver = None
         self.is_traffic = is_traffic
         self.target_angle = self.angle
@@ -378,20 +324,19 @@ class Car:
     def update(self, dt):
         if self.driver is not None:
             keys = pygame.key.get_pressed()
-            accel = 0
-            if keys[pygame.K_w] or keys[pygame.K_UP]: accel = 0.15
-            if keys[pygame.K_s] or keys[pygame.K_DOWN]: accel = -0.15
+            accel = 0.2 if (keys[pygame.K_w] or keys[pygame.K_UP]) else (-0.15 if (keys[pygame.K_s] or keys[pygame.K_DOWN]) else 0)
             self.speed += accel
-            self.speed *= 0.95
-            self.speed = max(-self.max_speed * 0.5, min(self.max_speed, self.speed))
-            turn = 0
-            if keys[pygame.K_a] or keys[pygame.K_LEFT]: turn = -0.06
-            if keys[pygame.K_d] or keys[pygame.K_RIGHT]: turn = 0.06
-            if abs(self.speed) > 0.01:
-                self.angle += turn * min(1.0, abs(self.speed) / 2 + 0.3)
+            self.speed *= 0.92
+            self.speed = max(-self.max_speed * 0.4, min(self.max_speed, self.speed))
+            
+            if keys[pygame.K_a] or keys[pygame.K_LEFT]: self.steer = max(-1.0, self.steer - 0.1)
+            elif keys[pygame.K_d] or keys[pygame.K_RIGHT]: self.steer = min(1.0, self.steer + 0.1)
+            else: self.steer *= 0.8
+            
+            if abs(self.speed) > 0.1:
+                self.angle += self.steer * 0.06 * (self.speed / self.max_speed)
         elif self.is_traffic:
-            tx = int(self.x // TILE)
-            ty = int(self.y // TILE)
+            tx, ty = int(self.x // TILE), int(self.y // TILE)
             if self.wander_timer <= 0:
                 dirs = get_road_dir(tx, ty)
                 if dirs:
@@ -402,46 +347,53 @@ class Car:
             
             diff = (self.target_angle - self.angle + math.pi) % math.tau - math.pi
             if abs(diff) > 0.1:
-                self.angle += math.copysign(0.05, diff)
-                self.speed = max(0.5, self.speed - 0.1)
-            else:
-                self.speed = min(3.5, self.speed + 0.05)
-            
-            nx = self.x + math.cos(self.angle) * self.speed * dt * 60
-            ny = self.y + math.sin(self.angle) * self.speed * dt * 60
-            
-            if not car_collides_wall(self):
-                self.x = nx
-                self.y = ny
-            else:
-                self.angle += math.pi
-                self.speed = 0
+                self.angle += math.copysign(0.06, diff)
+                self.speed = max(1.0, self.speed - 0.1)
+            else: self.speed = min(4.0, self.speed + 0.05)
 
-        nx = self.x + math.cos(self.angle) * self.speed
-        ny = self.y + math.sin(self.angle) * self.speed
-        self.x = nx
-        self.y = ny
-        car_collides_wall(self)
+        nx = self.x + math.cos(self.angle) * self.speed * dt * 60
+        ny = self.y + math.sin(self.angle) * self.speed * dt * 60
+        
+        old_x, old_y = self.x, self.y
+        self.x, self.y = nx, ny
+        if car_collides_wall(self):
+            self.x, self.y = old_x, old_y
+            self.speed *= -0.3
+            if self.driver is None: self.angle += math.pi
 
     def draw(self, surf, cam):
-        sx = self.x - cam.x
-        sy = self.y - cam.y
-        pts = []
+        sx, sy = self.x - cam.x, self.y - cam.y
         c, s = math.cos(self.angle), math.sin(self.angle)
-        for dx, dy in [(-self.w/2, -self.h/2), (self.w/2, -self.h/2),
-                       (self.w/2, self.h/2), (-self.w/2, self.h/2)]:
+        
+        # Тень
+        shadow_pts = []
+        for dx, dy in [(-self.w/2, -self.h/2), (self.w/2, -self.h/2), (self.w/2, self.h/2), (-self.w/2, self.h/2)]:
+            shadow_pts.append((sx + dx*c - dy*s + 4, sy + dx*s + dy*c + 4))
+        pygame.draw.polygon(surf, (30, 30, 30), shadow_pts)
+
+        # Основной кузов
+        pts = []
+        for dx, dy in [(-self.w/2, -self.h/2), (self.w/2, -self.h/2), (self.w/2, self.h/2), (-self.w/2, self.h/2)]:
             pts.append((sx + dx*c - dy*s, sy + dx*s + dy*c))
-        pygame.draw.polygon(surf, (0, 0, 0), [(p[0]+2, p[1]+2) for p in pts])
         pygame.draw.polygon(surf, self.color, pts)
         pygame.draw.polygon(surf, BLACK, pts, 2)
-        fx = sx + math.cos(self.angle) * self.w/2 * 0.6
-        fy = sy + math.sin(self.angle) * self.w/2 * 0.6
-        pygame.draw.circle(surf, (200, 230, 255), (int(fx), int(fy)), 4)
+
+        # Лобовое стекло
+        glass_pts = []
+        for dx, dy in [(-self.w/4, -self.h/2+2), (self.w/4, -self.h/2+2), (self.w/4, -self.h/4), (-self.w/4, -self.h/4)]:
+            glass_pts.append((sx + dx*c - dy*s, sy + dx*s + dy*c))
+        pygame.draw.polygon(surf, (150, 200, 255), glass_pts)
+        pygame.draw.polygon(surf, BLACK, glass_pts, 1)
+
+        # Фары
+        hl = (sx + (self.w/2)*c - (-self.h/3)*s, sy + (self.w/2)*s + (-self.h/3)*c)
+        hr = (sx + (self.w/2)*c - (self.h/3)*s, sy + (self.w/2)*s + (self.h/3)*c)
+        pygame.draw.circle(surf, (255, 255, 200), (int(hl[0]), int(hl[1])), 3)
+        pygame.draw.circle(surf, (255, 255, 200), (int(hr[0]), int(hr[1])), 3)
 
 class Cop:
     def __init__(self, x, y):
-        self.x = x
-        self.y = y
+        self.x, self.y = x, y
         self.speed = 3.5
         self.radius = 12
         self.angle = 0
@@ -449,37 +401,29 @@ class Cop:
         self.max_health = 100
 
     def update(self, player, dt, bullets):
-        dx = player.x - self.x
-        dy = player.y - self.y
+        dx, dy = player.x - self.x, player.y - self.y
         d = math.hypot(dx, dy)
         if d > 25:
-            dx, dy = dx / d, dy / d
-            nx = self.x + dx * self.speed * dt * 60
-            ny = self.y + dy * self.speed * dt * 60
-            nx, ny, _ = collides_wall(nx, ny, self.radius)
+            dx, dy = dx/d, dy/d
+            nx, ny, _ = collides_wall(self.x + dx*self.speed*dt*60, self.y + dy*self.speed*dt*60, self.radius)
             self.x, self.y = nx, ny
             self.angle = math.atan2(dy, dx)
-        else:
-            if player.health > 0:
-                player.health -= 1.0
+        elif player.health > 0:
+            player.health -= 1.0
 
     def draw(self, surf, cam):
-        sx = self.x - cam.x
-        sy = self.y - cam.y
+        sx, sy = self.x - cam.x, self.y - cam.y
         pygame.draw.circle(surf, (0, 0, 0), (int(sx)+2, int(sy)+2), self.radius)
         pygame.draw.circle(surf, COP_COLOR, (int(sx), int(sy)), self.radius)
         pygame.draw.circle(surf, WHITE, (int(sx), int(sy)), self.radius, 2)
-        
-        bar_w = 30
-        bar_h = 4
+        bar_w, bar_h = 30, 4
         hp_w = int(bar_w * self.health / self.max_health)
         pygame.draw.rect(surf, (100, 0, 0), (sx - bar_w//2, sy - self.radius - 10, bar_w, bar_h))
         pygame.draw.rect(surf, (255, 0, 0), (sx - bar_w//2, sy - self.radius - 10, hp_w, bar_h))
 
 class Military:
     def __init__(self, x, y):
-        self.x = x
-        self.y = y
+        self.x, self.y = x, y
         self.speed = 3.0
         self.radius = 13
         self.angle = 0
@@ -488,18 +432,14 @@ class Military:
         self.shoot_timer = 0
 
     def update(self, player, dt, bullets):
-        dx = player.x - self.x
-        dy = player.y - self.y
+        dx, dy = player.x - self.x, player.y - self.y
         d = math.hypot(dx, dy)
         if d > 150:
-            dx, dy = dx / d, dy / d
-            nx = self.x + dx * self.speed * dt * 60
-            ny = self.y + dy * self.speed * dt * 60
-            nx, ny, _ = collides_wall(nx, ny, self.radius)
+            dx, dy = dx/d, dy/d
+            nx, ny, _ = collides_wall(self.x + dx*self.speed*dt*60, self.y + dy*self.speed*dt*60, self.radius)
             self.x, self.y = nx, ny
             self.angle = math.atan2(dy, dx)
-        else:
-            self.angle = math.atan2(dy, dx)
+        else: self.angle = math.atan2(dy, dx)
         
         self.shoot_timer -= 1
         if self.shoot_timer <= 0 and d < 450 and player.health > 0:
@@ -507,22 +447,18 @@ class Military:
             self.shoot_timer = 45
 
     def draw(self, surf, cam):
-        sx = self.x - cam.x
-        sy = self.y - cam.y
+        sx, sy = self.x - cam.x, self.y - cam.y
         pygame.draw.circle(surf, (0, 0, 0), (int(sx)+2, int(sy)+2), self.radius)
         pygame.draw.circle(surf, MILITARY_COLOR, (int(sx), int(sy)), self.radius)
         pygame.draw.circle(surf, WHITE, (int(sx), int(sy)), self.radius, 2)
-        
-        bar_w = 30
-        bar_h = 4
+        bar_w, bar_h = 30, 4
         hp_w = int(bar_w * self.health / self.max_health)
         pygame.draw.rect(surf, (100, 0, 0), (sx - bar_w//2, sy - self.radius - 10, bar_w, bar_h))
         pygame.draw.rect(surf, (255, 0, 0), (sx - bar_w//2, sy - self.radius - 10, hp_w, bar_h))
 
 class Helicopter:
     def __init__(self, x, y):
-        self.x = x
-        self.y = y
+        self.x, self.y = x, y
         self.speed = 2.5
         self.angle = 0
         self.radius = 20
@@ -532,11 +468,10 @@ class Helicopter:
         self.rotor_angle = 0
 
     def update(self, player, dt, bullets):
-        dx = player.x - self.x
-        dy = player.y - self.y
+        dx, dy = player.x - self.x, player.y - self.y
         d = math.hypot(dx, dy)
         if d > 200:
-            dx, dy = dx / d, dy / d
+            dx, dy = dx/d, dy/d
             self.x += dx * self.speed * dt * 60
             self.y += dy * self.speed * dt * 60
         self.angle = math.atan2(dy, dx)
@@ -547,29 +482,23 @@ class Helicopter:
             self.shoot_timer = 60
 
     def draw(self, surf, cam):
-        sx = self.x - cam.x
-        sy = self.y - cam.y
+        sx, sy = self.x - cam.x, self.y - cam.y
         pygame.draw.circle(surf, (0, 0, 0), (int(sx)+4, int(sy)+4), self.radius)
         pygame.draw.circle(surf, HELI_COLOR, (int(sx), int(sy)), self.radius)
         pygame.draw.circle(surf, BLACK, (int(sx), int(sy)), self.radius, 2)
         r = 35
-        rx = sx + math.cos(self.rotor_angle) * r
-        ry = sy + math.sin(self.rotor_angle) * r
+        rx, ry = sx + math.cos(self.rotor_angle) * r, sy + math.sin(self.rotor_angle) * r
+        rx2, ry2 = sx + math.cos(self.rotor_angle + math.pi) * r, sy + math.sin(self.rotor_angle + math.pi) * r
         pygame.draw.line(surf, (30, 30, 30), (sx, sy), (rx, ry), 4)
-        rx2 = sx + math.cos(self.rotor_angle + math.pi) * r
-        ry2 = sy + math.sin(self.rotor_angle + math.pi) * r
         pygame.draw.line(surf, (30, 30, 30), (sx, sy), (rx2, ry2), 4)
-        
-        bar_w = 40
-        bar_h = 5
+        bar_w, bar_h = 40, 5
         hp_w = int(bar_w * self.health / self.max_health)
         pygame.draw.rect(surf, (100, 0, 0), (sx - bar_w//2, sy - self.radius - 15, bar_w, bar_h))
         pygame.draw.rect(surf, (255, 0, 0), (sx - bar_w//2, sy - self.radius - 15, hp_w, bar_h))
 
 class Tank:
     def __init__(self, x, y):
-        self.x = x
-        self.y = y
+        self.x, self.y = x, y
         self.speed = 1.8
         self.angle = 0
         self.radius = 25
@@ -579,14 +508,11 @@ class Tank:
         self.turret_angle = 0
 
     def update(self, player, dt, bullets):
-        dx = player.x - self.x
-        dy = player.y - self.y
+        dx, dy = player.x - self.x, player.y - self.y
         d = math.hypot(dx, dy)
         if d > 150:
-            dx, dy = dx / d, dy / d
-            nx = self.x + dx * self.speed * dt * 60
-            ny = self.y + dy * self.speed * dt * 60
-            nx, ny, _ = collides_wall(nx, ny, self.radius)
+            dx, dy = dx/d, dy/d
+            nx, ny, _ = collides_wall(self.x + dx*self.speed*dt*60, self.y + dy*self.speed*dt*60, self.radius)
             self.x, self.y = nx, ny
             self.angle = math.atan2(dy, dx)
         self.turret_angle = math.atan2(dy, dx)
@@ -596,76 +522,53 @@ class Tank:
             self.shoot_timer = 120
 
     def draw(self, surf, cam):
-        sx = self.x - cam.x
-        sy = self.y - cam.y
+        sx, sy = self.x - cam.x, self.y - cam.y
         c, s = math.cos(self.angle), math.sin(self.angle)
-        pts = []
-        for dx, dy in [(-30, -25), (30, -25), (30, 25), (-30, 25)]:
-            pts.append((sx + dx*c - dy*s, sy + dx*s + dy*c))
+        pts = [(sx + dx*c - dy*s, sy + dx*s + dy*c) for dx, dy in [(-30, -25), (30, -25), (30, 25), (-30, 25)]]
         pygame.draw.polygon(surf, (0,0,0), [(p[0]+3, p[1]+3) for p in pts])
         pygame.draw.polygon(surf, TANK_COLOR, pts)
         pygame.draw.polygon(surf, BLACK, pts, 2)
         tc, ts = math.cos(self.turret_angle), math.sin(self.turret_angle)
-        tx = sx + tc * 35
-        ty = sy + ts * 35
+        tx, ty = sx + tc * 35, sy + ts * 35
         pygame.draw.line(surf, BLACK, (sx, sy), (tx, ty), 8)
         pygame.draw.circle(surf, TANK_COLOR, (int(sx), int(sy)), 15)
         pygame.draw.circle(surf, BLACK, (int(sx), int(sy)), 15, 2)
-        
-        bar_w = 60
-        bar_h = 6
+        bar_w, bar_h = 60, 6
         hp_w = int(bar_w * self.health / self.max_health)
         pygame.draw.rect(surf, (100, 0, 0), (sx - bar_w//2, sy - self.radius - 20, bar_w, bar_h))
         pygame.draw.rect(surf, (255, 0, 0), (sx - bar_w//2, sy - self.radius - 20, hp_w, bar_h))
 
 class Bullet:
     def __init__(self, x, y, angle, is_enemy=False, is_shell=False, is_rocket=False, is_rifle=False):
-        self.x = x
-        self.y = y
+        self.x, self.y = x, y
         self.is_enemy = is_enemy
         self.is_shell = is_shell
         self.is_rocket = is_rocket
         self.is_rifle = is_rifle
         
-        speed = 14
-        if is_shell: speed = 10
-        if is_rocket: speed = 12
-        if is_rifle: speed = 18
+        speed = 14 + (4 if is_rifle else 0) - (2 if is_rocket else 0) - (4 if is_shell else 0)
+        self.vx, self.vy = math.cos(angle) * speed, math.sin(angle) * speed
+        self.life = 100 if is_shell else 60
+        self.radius = 6 if is_shell else (5 if is_rocket else (4 if is_rifle else 3))
         
-        self.vx = math.cos(angle) * speed
-        self.vy = math.sin(angle) * speed
-        self.life = 60 if not is_shell else 100
-        self.radius = 3
-        if is_shell: self.radius = 6
-        if is_rocket: self.radius = 5
-        if is_rifle: self.radius = 4
-        
-        if is_enemy: 
-            self.color = (255, 50, 50)
-        elif is_rocket: 
-            self.color = RPG_COLOR
-        elif is_rifle:
-            self.color = RIFLE_BULLET_COLOR
-        else: 
-            self.color = BULLET_COLOR
+        if is_enemy: self.color = (255, 50, 50)
+        elif is_rocket: self.color = RPG_COLOR
+        elif is_rifle: self.color = RIFLE_BULLET_COLOR
+        else: self.color = BULLET_COLOR
 
     def update(self):
         self.x += self.vx
         self.y += self.vy
         self.life -= 1
-        if collides_wall(self.x, self.y, self.radius)[2]:
-            self.life = 0
+        if collides_wall(self.x, self.y, self.radius)[2]: self.life = 0
 
     def draw(self, surf, cam):
-        pygame.draw.circle(surf, self.color,
-                           (int(self.x - cam.x), int(self.y - cam.y)), self.radius)
+        pygame.draw.circle(surf, self.color, (int(self.x - cam.x), int(self.y - cam.y)), self.radius)
 
 class Grenade:
     def __init__(self, x, y, angle):
-        self.x = x
-        self.y = y
-        self.vx = math.cos(angle) * 8
-        self.vy = math.sin(angle) * 8
+        self.x, self.y = x, y
+        self.vx, self.vy = math.cos(angle) * 8, math.sin(angle) * 8
         self.timer = 90
         self.exploded = False
         self.radius = 5
@@ -673,26 +576,21 @@ class Grenade:
     def update(self):
         self.x += self.vx
         self.y += self.vy
-        self.vx *= 0.95
-        self.vy *= 0.95
+        self.vx *= 0.95; self.vy *= 0.95
         self.timer -= 1
         if collides_wall(self.x, self.y, 2)[2]:
-            self.vx *= -0.5
-            self.vy *= -0.5
-        if self.timer <= 0:
-            self.exploded = True
+            self.vx *= -0.5; self.vy *= -0.5
+        if self.timer <= 0: self.exploded = True
 
     def draw(self, surf, cam):
-        sx = int(self.x - cam.x)
-        sy = int(self.y - cam.y)
+        sx, sy = int(self.x - cam.x), int(self.y - cam.y)
         pygame.draw.circle(surf, GRENADE_COLOR, (sx, sy), self.radius)
         if self.timer < 30 and self.timer % 10 < 5:
             pygame.draw.circle(surf, (255, 50, 50), (sx, sy), self.radius, 2)
 
 class Pickup:
     def __init__(self, x, y, ptype):
-        self.x = x
-        self.y = y
+        self.x, self.y = x, y
         self.type = ptype
         self.radius = 10
         self.timer = 600
@@ -702,51 +600,27 @@ class Pickup:
         return self.timer > 0
 
     def draw(self, surf, cam):
-        sx = self.x - cam.x
-        sy = self.y - cam.y
-        if self.type == 'health':
-            color = HEALTH_COLOR
-        elif self.type == 'pistol_ammo':
-            color = AMMO_COLOR
-        elif self.type == 'rifle_ammo':
-            color = RIFLE_AMMO_COLOR
-        elif self.type == 'grenade':
-            color = GRENADE_COLOR
-        elif self.type == 'rifle':
-            color = (120, 80, 40)
-        else:
-            color = RPG_COLOR
-            
+        sx, sy = self.x - cam.x, self.y - cam.y
+        colors = {'health': HEALTH_COLOR, 'pistol_ammo': AMMO_COLOR, 'rifle_ammo': RIFLE_AMMO_COLOR, 'grenade': GRENADE_COLOR, 'rifle': (120, 80, 40), 'rpg': RPG_COLOR}
+        color = colors.get(self.type, WHITE)
         pygame.draw.circle(surf, color, (int(sx), int(sy)), self.radius)
         pygame.draw.circle(surf, BLACK, (int(sx), int(sy)), self.radius, 2)
         
         if self.type == 'health':
-            pygame.draw.rect(surf, BLACK, (sx - 6, sy - 2, 12, 4))
-            pygame.draw.rect(surf, BLACK, (sx - 2, sy - 6, 4, 12))
-        elif self.type == 'pistol_ammo':
-            pygame.draw.rect(surf, BLACK, (sx - 4, sy - 6, 8, 12))
-        elif self.type == 'rifle_ammo':
-            pygame.draw.rect(surf, BLACK, (sx - 6, sy - 4, 12, 8))
-        elif self.type == 'grenade':
-            pygame.draw.circle(surf, BLACK, (int(sx), int(sy)), 6, 2)
-            pygame.draw.line(surf, BLACK, (sx-4, sy-4), (sx+4, sy+4), 2)
-        elif self.type == 'rifle':
-            pygame.draw.line(surf, BLACK, (sx-8, sy-4), (sx+8, sy+4), 3)
-            pygame.draw.line(surf, BLACK, (sx-8, sy+4), (sx+8, sy-4), 3)
-        else:
-            pygame.draw.line(surf, BLACK, (sx-6, sy+6), (sx+6, sy-6), 4)
-            pygame.draw.line(surf, BLACK, (sx+6, sy+6), (sx-6, sy-6), 4)
+            pygame.draw.rect(surf, BLACK, (sx - 6, sy - 2, 12, 4)); pygame.draw.rect(surf, BLACK, (sx - 2, sy - 6, 4, 12))
+        elif self.type == 'pistol_ammo': pygame.draw.rect(surf, BLACK, (sx - 4, sy - 6, 8, 12))
+        elif self.type == 'rifle_ammo': pygame.draw.rect(surf, BLACK, (sx - 6, sy - 4, 12, 8))
+        elif self.type == 'grenade': pygame.draw.circle(surf, BLACK, (int(sx), int(sy)), 6, 2); pygame.draw.line(surf, BLACK, (sx-4, sy-4), (sx+4, sy+4), 2)
+        elif self.type == 'rifle': pygame.draw.line(surf, BLACK, (sx-8, sy-4), (sx+8, sy+4), 3); pygame.draw.line(surf, BLACK, (sx-8, sy+4), (sx+8, sy-4), 3)
+        else: pygame.draw.line(surf, BLACK, (sx-6, sy+6), (sx+6, sy-6), 4); pygame.draw.line(surf, BLACK, (sx+6, sy+6), (sx-6, sy-6), 4)
 
 def draw_world(surf, cam):
     for y in range(MAP_H):
         for x in range(MAP_W):
-            sx = x * TILE - cam.x
-            sy = y * TILE - cam.y
-            if sx < -TILE or sy < -TILE or sx > WIDTH or sy > HEIGHT:
-                continue
+            sx, sy = x * TILE - cam.x, y * TILE - cam.y
+            if sx < -TILE or sy < -TILE or sx > WIDTH or sy > HEIGHT: continue
             t = world[y][x]
-            if t == 0:
-                pygame.draw.rect(surf, GRASS, (sx, sy, TILE, TILE))
+            if t == 0: pygame.draw.rect(surf, GRASS, (sx, sy, TILE, TILE))
             elif t == 1:
                 pygame.draw.rect(surf, ROAD, (sx, sy, TILE, TILE))
                 pygame.draw.line(surf, ROAD_LINE, (sx, sy + TILE//2), (sx + TILE, sy + TILE//2), 2)
@@ -768,10 +642,8 @@ def draw_world(surf, cam):
                 pygame.draw.rect(surf, (200, 200, 200), (sx + 4, sy + 4, TILE - 8, TILE - 8))
                 pygame.draw.rect(surf, HOSPITAL_CROSS, (sx + 14, sy + 10, 12, 20))
                 pygame.draw.rect(surf, HOSPITAL_CROSS, (sx + 10, sy + 14, 20, 12))
-
     for tl in traffic_lights:
-        tx = tl["x"] * TILE - cam.x
-        ty = tl["y"] * TILE - cam.y
+        tx, ty = tl["x"] * TILE - cam.x, tl["y"] * TILE - cam.y
         pygame.draw.rect(surf, (50, 50, 50), (tx + 14, ty + 14, 12, 12))
         if tl["state"] == 0:
             pygame.draw.circle(surf, (255, 0, 0), (tx + 20, ty + 18), 3)
@@ -783,22 +655,12 @@ def draw_world(surf, cam):
 def draw_hud(surf, player):
     bar_w = 220
     pygame.draw.rect(surf, (40, 40, 40), (20, 20, bar_w, 22))
-    hp_w = int(bar_w * max(0, player.health) / player.max_health)
-    pygame.draw.rect(surf, (220, 40, 40), (20, 20, hp_w, 22))
+    pygame.draw.rect(surf, (220, 40, 40), (20, 20, int(bar_w * max(0, player.health) / player.max_health), 22))
     pygame.draw.rect(surf, WHITE, (20, 20, bar_w, 22), 2)
     surf.blit(font_small.render(f"HP {int(player.health)}", True, WHITE), (25, 22))
     
-    w_name = 'ПИСТОЛЕТ'
-    w_color = AMMO_COLOR
-    if player.weapon == 'grenade':
-        w_name = 'ГРАНАТЫ'
-        w_color = GRENADE_COLOR
-    elif player.weapon == 'rpg':
-        w_name = 'РПГ'
-        w_color = RPG_COLOR
-    elif player.weapon == 'rifle':
-        w_name = 'ВИНТОВКА'
-        w_color = RIFLE_AMMO_COLOR
+    w_name = 'КУЛАКИ' if player.weapon == 'fist' else ('ПИСТОЛЕТ' if player.weapon == 'pistol' else ('ВИНТОВКА' if player.weapon == 'rifle' else ('РПГ' if player.weapon == 'rpg' else 'ГРАНАТЫ')))
+    w_color = WHITE if player.weapon == 'fist' else (AMMO_COLOR if player.weapon == 'pistol' else (RIFLE_AMMO_COLOR if player.weapon == 'rifle' else (RPG_COLOR if player.weapon == 'rpg' else GRENADE_COLOR)))
     
     weapon_rect = pygame.Rect(20 + bar_w + 20, 20, 220, 22)
     pygame.draw.rect(surf, (40, 40, 40), weapon_rect)
@@ -806,610 +668,469 @@ def draw_hud(surf, player):
     surf.blit(font_small.render(f"{w_name}: {player.get_ammo_display()}", True, w_color), (weapon_rect.x + 8, weapon_rect.y + 2))
     
     surf.blit(font_mid.render(f"${player.money}", True, (80, 220, 80)), (20, 50))
-    
     surf.blit(font_small.render(f"АПТЕЧКИ: {player.medkits} [H]", True, HEALTH_COLOR), (20, 90))
-    surf.blit(font_small.render(f"ПИСТОЛЕТ ЗАПАС: {player.pistol_reserve}", True, AMMO_COLOR), (20, 115))
-    if player.has_rifle:
-        surf.blit(font_small.render(f"ВИНТОВКА ЗАПАС: {player.rifle_reserve}", True, RIFLE_AMMO_COLOR), (20, 140))
-    surf.blit(font_small.render(f"РАКЕТЫ: {player.rockets}", True, RPG_COLOR), (20, 165))
-    surf.blit(font_small.render(f"ГРАНАТЫ: {player.grenades}", True, GRENADE_COLOR), (20, 190))
-
+    
     for i in range(player.wanted):
-        x = WIDTH - 60 - i * 45
-        y = 25
-        pygame.draw.polygon(surf, STAR_COLOR, [
-            (x, y - 15), (x + 5, y - 5), (x + 16, y - 5),
-            (x + 8, y + 3), (x + 11, y + 15), (x, y + 8),
-            (x - 11, y + 15), (x - 8, y + 3), (x - 16, y - 5),
-            (x - 5, y - 5)
-        ])
+        x, y = WIDTH - 60 - i * 45, 25
+        pygame.draw.polygon(surf, STAR_COLOR, [(x, y-15), (x+5, y-5), (x+16, y-5), (x+8, y+3), (x+11, y+15), (x, y+8), (x-11, y+15), (x-8, y+3), (x-16, y-5), (x-5, y-5)])
         
-    hint = "WASD - движение | E - сесть/выйти | ЛКМ - стрелять | R - перезарядка | T - оружие | H - аптечка | G - граната | ESC - выход"
+    hint = "WASD-движение | E-машина | ЛКМ-удар/стрельба | R-перезарядка | T-оружие | H-аптечка"
     surf.blit(font_small.render(hint, True, (220, 220, 220)), (20, HEIGHT - 30))
 
-def try_enter_car(player, cars):
-    for car in cars:
-        d = math.hypot(car.x - player.x, car.y - player.y)
-        if d < 50:
-            if player.in_car is None:
-                player.in_car = car
-                car.driver = player
-                car.is_traffic = False
-                player.x = car.x
-                player.y = car.y
-            else:
-                car = player.in_car
-                car.driver = None
-                player.x = car.x + math.cos(car.angle + math.pi/2) * 50
-                player.y = car.y + math.sin(car.angle + math.pi/2) * 50
-                player.in_car = None
-            return
+def draw_pause_menu(surf, pause_menu_rects, save_list):
+    overlay = pygame.Surface((WIDTH, HEIGHT))
+    overlay.set_alpha(200); overlay.fill(BLACK)
+    surf.blit(overlay, (0, 0))
+    title = font_big.render("ПАУЗА", True, STAR_COLOR)
+    surf.blit(title, (WIDTH//2 - title.get_width()//2, 50))
+    
+    for i, (rect, text) in enumerate(pause_menu_rects):
+        color = (100, 100, 150) if rect.collidepoint(pygame.mouse.get_pos()) else (50, 50, 70)
+        pygame.draw.rect(surf, color, rect)
+        pygame.draw.rect(surf, WHITE, rect, 2)
+        t = font_mid.render(text, True, WHITE)
+        surf.blit(t, (rect.centerx - t.get_width()//2, rect.centery - t.get_height()//2))
 
-def spawn_cops(cops, player, count):
-    for _ in range(count):
-        ang = random.uniform(0, math.tau)
-        dist = random.randint(400, 700)
-        x = player.x + math.cos(ang) * dist
-        y = player.y + math.sin(ang) * dist
-        x = max(TILE, min(x, MAP_W * TILE - TILE))
-        y = max(TILE, min(y, MAP_H * TILE - TILE))
-        nx, ny, hit = collides_wall(x, y, 12)
-        if not hit:
-            cops.append(Cop(x, y))
-
-def spawn_military(military, player, count):
-    for _ in range(count):
-        ang = random.uniform(0, math.tau)
-        dist = random.randint(400, 700)
-        x = player.x + math.cos(ang) * dist
-        y = player.y + math.sin(ang) * dist
-        x = max(TILE, min(x, MAP_W * TILE - TILE))
-        y = max(TILE, min(y, MAP_H * TILE - TILE))
-        nx, ny, hit = collides_wall(x, y, 13)
-        if not hit:
-            military.append(Military(x, y))
-
-def get_save_files():
-    files = []
-    for i in range(1, 4):
-        fname = f"{SAVE_FILE_BASE}{i}.json"
-        if os.path.exists(fname):
-            try:
-                mtime = os.path.getmtime(fname)
-                files.append((fname, mtime))
-            except:
-                pass
-    files.sort(key=lambda x: x[1], reverse=True)
-    return [f[0] for f in files]
-
-def save_game_rotating(player, cars, npcs, pickups, world_state, traffic_lights_state, slot):
-    data = {
-        "player": player.to_dict(),
-        "world": world_state,
-        "traffic_lights": traffic_lights_state,
-        "cars": [{"x": c.x, "y": c.y, "angle": c.angle, "color": c.color, "is_traffic": c.is_traffic} for c in cars],
-        "npcs": [{"x": n.x, "y": n.y, "color": n.color} for n in npcs],
-        "pickups": [{"x": p.x, "y": p.y, "type": p.type} for p in pickups]
-    }
-    fname = f"{SAVE_FILE_BASE}{slot}.json"
-    with open(fname, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-
-def load_latest_save():
-    files = get_save_files()
-    if not files:
-        return None
-    try:
-        with open(files[0], "r", encoding="utf-8") as f:
-            return json.load(f)
-    except:
-        return None
-
-def draw_menu(surf, play_rect, load_rect, settings_rect, has_save):
-    surf.fill((20, 20, 30))
-    title = font_big.render("GTA VI PYTHON", True, STAR_COLOR)
-    surf.blit(title, (WIDTH//2 - title.get_width()//2, 100))
-    
-    pygame.draw.rect(surf, (50, 50, 70), play_rect)
-    pygame.draw.rect(surf, WHITE, play_rect, 3)
-    txt = font_mid.render("ИГРАТЬ", True, WHITE)
-    surf.blit(txt, (play_rect.centerx - txt.get_width()//2, play_rect.centery - txt.get_height()//2))
-    
-    if has_save:
-        pygame.draw.rect(surf, (50, 70, 50), load_rect)
-        pygame.draw.rect(surf, WHITE, load_rect, 3)
-        txt = font_mid.render("ЗАГРУЗИТЬ", True, WHITE)
-        surf.blit(txt, (load_rect.centerx - txt.get_width()//2, load_rect.centery - txt.get_height()//2))
-    
-    pygame.draw.rect(surf, (70, 50, 50), settings_rect)
-    pygame.draw.rect(surf, WHITE, settings_rect, 3)
-    txt = font_mid.render("НАСТРОЙКИ", True, WHITE)
-    surf.blit(txt, (settings_rect.centerx - txt.get_width()//2, settings_rect.centery - txt.get_height()//2))
-    
-    hint = font_small.render("ESC - выход | В игре F5 - сохранить, автосейв каждые 15 сек", True, (150, 150, 150))
-    surf.blit(hint, (WIDTH//2 - hint.get_width()//2, HEIGHT - 60))
-
-def draw_settings(surf, diff_rects):
-    surf.fill((20, 20, 30))
-    title = font_big.render("НАСТРОЙКИ", True, STAR_COLOR)
-    surf.blit(title, (WIDTH//2 - title.get_width()//2, 100))
-    
-    lbl = font_mid.render("Уровень сложности:", True, WHITE)
-    surf.blit(lbl, (WIDTH//2 - lbl.get_width()//2, 220))
-    
-    for i, r in enumerate(diff_rects):
-        active = (i == DIFFICULTY_INDEX)
-        color = (100, 200, 100) if active else (50, 50, 70)
-        pygame.draw.rect(surf, color, r)
-        pygame.draw.rect(surf, WHITE, r, 3)
-        txt = font_mid.render(DIFFICULTIES[i], True, WHITE)
-        surf.blit(txt, (r.centerx - txt.get_width()//2, r.centery - txt.get_height()//2))
-    
-    hint = font_small.render("Нажми ESC чтобы вернуться в меню", True, (150, 150, 150))
-    surf.blit(hint, (WIDTH//2 - hint.get_width()//2, HEIGHT - 60))
-
-def main():
-    load_settings()
-    
-    menu_state = "main"
-    play_rect = pygame.Rect(WIDTH//2 - 150, 300, 300, 70)
-    load_rect = pygame.Rect(WIDTH//2 - 150, 390, 300, 70)
-    settings_rect = pygame.Rect(WIDTH//2 - 150, 480, 300, 70)
-    
-    diff_rects = [
-        pygame.Rect(WIDTH//2 - 300, 280, 180, 60),
-        pygame.Rect(WIDTH//2 - 90, 280, 180, 60),
-        pygame.Rect(WIDTH//2 + 120, 280, 180, 60),
-    ]
-    
-    while menu_state in ("main", "settings"):
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT:
-                pygame.quit()
-                sys.exit()
-            if event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_ESCAPE:
-                    if menu_state == "settings":
-                        menu_state = "main"
-                    else:
-                        pygame.quit()
-                        sys.exit()
-            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                if menu_state == "main":
-                    if play_rect.collidepoint(event.pos):
-                        menu_state = "new_game"
-                    elif load_rect.collidepoint(event.pos) and get_save_files():
-                        menu_state = "load_game"
-                    elif settings_rect.collidepoint(event.pos):
-                        menu_state = "settings"
-                elif menu_state == "settings":
-                    for i, r in enumerate(diff_rects):
-                        if r.collidepoint(event.pos):
-                            global DIFFICULTY_INDEX
-                            DIFFICULTY_INDEX = i
-                            save_settings()
-        
-        if menu_state == "main":
-            draw_menu(screen, play_rect, load_rect, settings_rect, bool(get_save_files()))
-        else:
-            draw_settings(screen, diff_rects)
-        pygame.display.flip()
-        clock.tick(FPS)
-
-    save_data = None
-    if menu_state == "load_game":
-        save_data = load_latest_save()
-    
+def game_loop(save_data=None):
+    global DIFFICULTY_INDEX
     generate_city()
     
     if save_data and "world" in save_data:
         for y in range(MAP_H):
-            for x in range(MAP_W):
-                world[y][x] = save_data["world"][y][x]
+            for x in range(MAP_W): world[y][x] = save_data["world"][y][x]
         if "traffic_lights" in save_data:
-            traffic_lights.clear()
-            traffic_lights.extend(save_data["traffic_lights"])
+            traffic_lights.clear(); traffic_lights.extend(save_data["traffic_lights"])
+        player = Player(save_data["player"]["x"], save_data["player"]["y"]); player.from_dict(save_data["player"])
+        cars = [Car(c["x"], c["y"], c["is_traffic"]) for c in save_data.get("cars", [])]
+        for c, cd in zip(cars, save_data.get("cars", [])):
+            c.angle = cd["angle"]; c.color = tuple(cd["color"])
+        npcs = [NPC(n["x"], n["y"]) for n in save_data.get("npcs", [])]
+        for n, nd in zip(npcs, save_data.get("npcs", [])):
+            n.color = tuple(nd["color"])
+        pickups = [Pickup(p["x"], p["y"], p["type"]) for p in save_data.get("pickups", [])]
         
-        px, py = save_data["player"]["x"], save_data["player"]["y"]
-        player = Player(px, py)
-        player.from_dict(save_data["player"])
-        
-        cars = []
-        for cd in save_data["cars"]:
-            car = Car(cd["x"], cd["y"], is_traffic=cd["is_traffic"])
-            car.angle = cd["angle"]
-            car.color = tuple(cd["color"])
-            cars.append(car)
-        
-        npcs = []
-        for nd in save_data["npcs"]:
-            npc = NPC(nd["x"], nd["y"])
-            npc.color = tuple(nd["color"])
-            npcs.append(npc)
-        
-        pickups = []
-        for pd in save_data["pickups"]:
-            pickups.append(Pickup(pd["x"], pd["y"], pd["type"]))
+        cops = [Cop(c["x"], c["y"]) for c in save_data.get("cops", [])]
+        military = [Military(m["x"], m["y"]) for m in save_data.get("military", [])]
+        helis = [Helicopter(h["x"], h["y"]) for h in save_data.get("helis", [])]
+        tanks = [Tank(t["x"], t["y"]) for t in save_data.get("tanks", [])]
     else:
         px, py = find_free_spot()
         player = Player(px, py)
+        cars = [Car(*find_free_spot()) for _ in range(20)]
+        cars.extend([Car(*find_free_spot(), is_traffic=True) for _ in range(20)])
+        npcs = [NPC(*find_free_spot()) for _ in range(40)]
+        pickups = [Pickup(*find_free_spot(), random.choice(['health', 'pistol_ammo', 'grenade'])) for _ in range(15)]
+        cops, military, helis, tanks = [], [], [], []
         
-        cars = []
-        for _ in range(20):
-            cx, cy = find_free_spot()
-            cars.append(Car(cx, cy, is_traffic=False))
-            
-        for _ in range(20):
-            while True:
-                tx = random.randint(0, MAP_W-1)
-                ty = random.randint(0, MAP_H-1)
-                if world[ty][tx] == 1:
-                    cx, cy = tx*TILE+TILE//2, ty*TILE+TILE//2
-                    if not car_collides_wall(Car(cx, cy)):
-                        cars.append(Car(cx, cy, is_traffic=True))
-                        break
-
-        npcs = []
-        for _ in range(40):
-            cx, cy = find_free_spot()
-            npcs.append(NPC(cx, cy))
-
-        pickups = []
-        for _ in range(15):
-            cx, cy = find_free_spot()
-            pickups.append(Pickup(cx, cy, random.choice(['health', 'pistol_ammo', 'grenade'])))
-
-    cops = []
-    military = []
-    helis = []
-    tanks = []
-    bullets = []
-    grenades = []
-    
-    running = True
-    game_over = False
-    
-    rifle_spawned = False
-    rpg_spawned = False
-    
+    bullets, grenades = [], []
+    running, game_over = True, False
+    rifle_spawned, rpg_spawned = False, False
     spawn_timer = 0
-    
     difficulty_mult = [0.5, 1.0, 1.5][DIFFICULTY_INDEX]
     save_notification_timer = 0
-    
     auto_save_timer = 0
-    save_slot = 1
 
     while running:
         dt = clock.tick(FPS) / 1000.0
         for event in pygame.event.get():
-            if event.type == pygame.QUIT:
-                running = False
+            if event.type == pygame.QUIT: running = False
             if event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_ESCAPE:
-                    running = False
-                if event.key == pygame.K_F5:
-                    save_game_rotating(player, cars, npcs, pickups, world, traffic_lights, save_slot)
-                    save_slot = save_slot % 3 + 1
-                    save_notification_timer = 120
-                if event.key == pygame.K_e:
-                    try_enter_car(player, cars)
+                    # Открываем меню паузы, возвращаем данные для сохранения
+                    return player, cars, npcs, pickups, cops, military, helis, tanks
+                if event.key == pygame.K_F5: pass # Сохранение обрабатывается в меню паузы
+                if event.key == pygame.K_e: try_enter_car(player, cars)
                 if event.key == pygame.K_h:
                     if player.medkits > 0 and player.health < player.max_health:
                         player.medkits -= 1
                         player.health = min(player.max_health, player.health + 50)
-                if event.key == pygame.K_r:
-                    player.reload()
+                if event.key == pygame.K_r: player.reload()
                 if event.key == pygame.K_t:
-                    weapons = ['pistol']
+                    weapons = ['fist', 'pistol']
                     if player.has_rifle: weapons.append('rifle')
                     weapons.append('grenade')
                     if player.rockets > 0: weapons.append('rpg')
                     idx = weapons.index(player.weapon)
                     player.weapon = weapons[(idx + 1) % len(weapons)]
-                if event.key == pygame.K_g:
-                    if player.weapon == 'grenade' and player.grenades > 0:
-                        mx, my = pygame.mouse.get_pos()
-                        wx = mx + camera.x
-                        wy = my + camera.y
-                        angle = math.atan2(wy - player.y, wx - player.x)
-                        grenades.append(Grenade(player.x, player.y, angle))
-                        player.grenades -= 1
-                        player.wanted = min(5, player.wanted + 1)
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                if player.cooldown <= 0 and not player.reloading:
+                if player.weapon == 'fist':
+                    if player.punch_cooldown <= 0:
+                        player.punch_cooldown = 30
+                        # Удар по NPC
+                        mx, my = pygame.mouse.get_pos()
+                        wx, wy = mx + camera.x, my + camera.y
+                        angle = math.atan2(wy - player.y, wx - player.x)
+                        for npc in npcs[:]:
+                            if math.hypot(npc.x - player.x, npc.y - player.y) < 50:
+                                if abs((math.atan2(npc.y - player.y, npc.x - player.x) - angle + math.pi) % math.tau - math.pi) < 1.0:
+                                    npc.health -= 25
+                                    if npc.health <= 0:
+                                        npcs.remove(npc)
+                                        money_drop = random.randint(0, 100)
+                                        player.money += money_drop
+                                break
+                elif player.cooldown <= 0 and not player.reloading:
                     mx, my = pygame.mouse.get_pos()
-                    wx = mx + camera.x
-                    wy = my + camera.y
+                    wx, wy = mx + camera.x, my + camera.y
                     angle = math.atan2(wy - player.y, wx - player.x)
                     if player.weapon == 'pistol' and player.pistol_mag > 0:
                         bullets.append(Bullet(player.x, player.y, angle))
-                        player.cooldown = 10
-                        player.pistol_mag -= 1
-                        player.wanted = min(5, player.wanted + 1)
+                        player.cooldown = 10; player.pistol_mag -= 1; player.wanted = min(5, player.wanted + 1)
                     elif player.weapon == 'rifle' and player.rifle_mag > 0:
                         bullets.append(Bullet(player.x, player.y, angle, is_rifle=True))
-                        player.cooldown = 5
-                        player.rifle_mag -= 1
-                        player.wanted = min(5, player.wanted + 1)
+                        player.cooldown = 5; player.rifle_mag -= 1; player.wanted = min(5, player.wanted + 1)
                     elif player.weapon == 'grenade' and player.grenades > 0:
                         grenades.append(Grenade(player.x, player.y, angle))
-                        player.cooldown = 30
-                        player.grenades -= 1
-                        player.wanted = min(5, player.wanted + 1)
+                        player.cooldown = 30; player.grenades -= 1; player.wanted = min(5, player.wanted + 1)
                     elif player.weapon == 'rpg' and player.rockets > 0:
                         bullets.append(Bullet(player.x, player.y, angle, is_rocket=True))
-                        player.cooldown = 60
-                        player.rockets -= 1
-                        player.wanted = min(5, player.wanted + 1)
+                        player.cooldown = 60; player.rockets -= 1; player.wanted = min(5, player.wanted + 1)
 
-        if game_over:
-            if pygame.key.get_pressed()[pygame.K_r]:
-                return main()
-            continue
-
+        if game_over: continue
         keys = pygame.key.get_pressed()
-        if player.in_car:
-            player.in_car.update(dt)
-            player.x = player.in_car.x
-            player.y = player.in_car.y
-        else:
-            player.move(keys, dt)
+        if player.in_car: player.in_car.update(dt); player.x, player.y = player.in_car.x, player.in_car.y
+        else: player.move(keys, dt)
         
         if player.reloading:
             player.reload_timer -= 1
-            if player.reload_timer <= 0:
-                player.reloading = False
+            if player.reload_timer <= 0: player.reloading = False
+        if player.punch_cooldown > 0: player.punch_cooldown -= 1
 
         auto_save_timer += 1
         if auto_save_timer >= 15 * FPS:
             auto_save_timer = 0
-            save_game_rotating(player, cars, npcs, pickups, world, traffic_lights, save_slot)
-            save_slot = save_slot % 3 + 1
+            # Автосохранение в отдельный слот (если нужно, логику можно вынести сюда)
             save_notification_timer = 120
-
-        update_traffic_lights()
 
         spawn_timer += 1
         if spawn_timer > 120:
             spawn_timer = 0
-            if len(npcs) < 60:
-                cx, cy = find_free_spot()
-                npcs.append(NPC(cx, cy))
+            if len(npcs) < 60: npcs.append(NPC(*find_free_spot()))
             if len(cars) < 40:
-                while True:
-                    tx = random.randint(0, MAP_W-1)
-                    ty = random.randint(0, MAP_H-1)
-                    if world[ty][tx] == 1:
-                        cx, cy = tx*TILE+TILE//2, ty*TILE+TILE//2
-                        new_car = Car(cx, cy, is_traffic=True)
-                        if not car_collides_wall(new_car):
-                            cars.append(new_car)
-                            break
+                cx, cy = find_free_spot()
+                if not car_collides_wall(Car(cx, cy)): cars.append(Car(cx, cy, is_traffic=True))
 
         if player.wanted == 3 and not rifle_spawned:
             rifle_spawned = True
             for _ in range(3):
                 cx, cy = find_free_spot()
-                pickups.append(Pickup(cx, cy, 'rifle'))
-                pickups.append(Pickup(cx + 30, cy, 'rifle_ammo'))
-                pickups.append(Pickup(cx - 30, cy, 'rifle_ammo'))
-
+                pickups.extend([Pickup(cx, cy, 'rifle'), Pickup(cx+30, cy, 'rifle_ammo'), Pickup(cx-30, cy, 'rifle_ammo')])
         if player.wanted >= 4 and not rpg_spawned:
             rpg_spawned = True
-            for _ in range(5):
-                cx, cy = find_free_spot()
-                pickups.append(Pickup(cx, cy, 'rpg'))
+            for _ in range(5): pickups.append(Pickup(*find_free_spot(), 'rpg'))
 
-        for npc in npcs:
-            npc.update(dt, player)
-            
+        for npc in npcs: npc.update(dt, player)
         for car in cars:
-            if car is not player.in_car:
-                car.update(dt)
-
-        for cop in cops:
-            cop.update(player, dt, bullets)
-
-        for mil in military:
-            mil.update(player, dt, bullets)
-
+            if car is not player.in_car: car.update(dt)
+        for cop in cops: cop.update(player, dt, bullets)
+        for mil in military: mil.update(player, dt, bullets)
         for heli in helis[:]:
             heli.update(player, dt, bullets)
-            if heli.health <= 0:
-                helis.remove(heli)
-                player.money += 500
-                
+            if heli.health <= 0: helis.remove(heli); player.money += 500
         for tank in tanks[:]:
             tank.update(player, dt, bullets)
-            if tank.health <= 0:
-                tanks.remove(tank)
-                player.money += 1000
+            if tank.health <= 0: tanks.remove(tank); player.money += 1000
                 
         for g in grenades[:]:
             g.update()
             if g.exploded:
                 grenades.remove(g)
                 for cop in cops[:]:
-                    if math.hypot(cop.x - g.x, cop.y - g.y) < 80:
-                        cops.remove(cop)
-                        player.money += 50
+                    if math.hypot(cop.x - g.x, cop.y - g.y) < 80: cops.remove(cop); player.money += 50
                 for mil in military[:]:
-                    if math.hypot(mil.x - g.x, mil.y - g.y) < 80:
-                        military.remove(mil)
-                        player.money += 100
-                for heli in helis[:]:
-                    if math.hypot(heli.x - g.x, heli.y - g.y) < 80:
-                        heli.health -= 100
+                    if math.hypot(mil.x - g.x, mil.y - g.y) < 80: military.remove(mil); player.money += 100
                 for npc in npcs[:]:
                     if math.hypot(npc.x - g.x, npc.y - g.y) < 80:
-                        npcs.remove(npc)
-                if math.hypot(player.x - g.x, player.y - g.y) < 80:
-                    player.health -= 50
+                        npcs.remove(npc); player.money += random.randint(0, 100)
+                if math.hypot(player.x - g.x, player.y - g.y) < 80: player.health -= 50
 
         for b in bullets[:]:
             b.update()
             if b.life <= 0:
                 bullets.remove(b)
-                if b.is_shell:
-                    if math.hypot(player.x - b.x, player.y - b.y) < 60:
-                        player.health -= 30 * difficulty_mult
+                if b.is_shell and math.hypot(player.x - b.x, player.y - b.y) < 60: player.health -= 30 * difficulty_mult
                 continue
             
             if not b.is_enemy:
-                for cop in cops[:]:
-                    if math.hypot(cop.x - b.x, cop.y - b.y) < cop.radius + b.radius:
-                        cop.health -= 50 if b.is_rocket else (40 if b.is_rifle else 25)
-                        bullets.remove(b)
-                        if cop.health <= 0:
-                            cops.remove(cop)
-                            player.money += 50
-                        break
-                for mil in military[:]:
-                    if math.hypot(mil.x - b.x, mil.y - b.y) < mil.radius + b.radius:
-                        mil.health -= 50 if b.is_rocket else (40 if b.is_rifle else 25)
-                        bullets.remove(b)
-                        if mil.health <= 0:
-                            military.remove(mil)
-                            player.money += 100
-                        break
-                for heli in helis[:]:
-                    if math.hypot(heli.x - b.x, heli.y - b.y) < heli.radius + b.radius:
-                        heli.health -= 100 if b.is_rocket else 25
-                        bullets.remove(b)
-                        break
-                for tank in tanks[:]:
-                    if math.hypot(tank.x - b.x, tank.y - b.y) < tank.radius + b.radius:
-                        tank.health -= 150 if b.is_rocket else 10
-                        bullets.remove(b)
-                        break
-                for npc in npcs[:]:
-                    if math.hypot(npc.x - b.x, npc.y - b.y) < npc.radius + b.radius:
-                        npcs.remove(npc)
-                        bullets.remove(b)
-                        player.money += 10
-                        break
+                for target_list in [cops, military, helis, tanks, npcs]:
+                    for obj in target_list[:]:
+                        if math.hypot(obj.x - b.x, obj.y - b.y) < obj.radius + b.radius:
+                            obj.health -= 50 if b.is_rocket else (40 if b.is_rifle else 25)
+                            bullets.remove(b)
+                            if obj.health <= 0:
+                                target_list.remove(obj)
+                                player.money += random.randint(0, 100) if obj in npcs else (1000 if obj in tanks else (500 if obj in helis else (100 if obj in military else 50)))
+                            break
+                    if b not in bullets: break
             else:
                 if math.hypot(player.x - b.x, player.y - b.y) < player.radius + b.radius:
-                    player.health -= 10 * difficulty_mult
-                    bullets.remove(b)
+                    player.health -= 10 * difficulty_mult; bullets.remove(b)
 
         for p in pickups[:]:
             if not p.update():
-                pickups.remove(p)
-                cx, cy = find_free_spot()
-                pickups.append(Pickup(cx, cy, random.choice(['health', 'pistol_ammo', 'grenade'])))
+                pickups.remove(p); pickups.append(Pickup(*find_free_spot(), random.choice(['health', 'pistol_ammo', 'grenade'])))
                 continue
             if math.hypot(player.x - p.x, player.y - p.y) < player.radius + p.radius:
-                if p.type == 'health':
-                    player.medkits += 1
-                elif p.type == 'pistol_ammo':
-                    player.pistol_reserve += 30
-                elif p.type == 'rifle_ammo':
-                    player.rifle_reserve += 60
-                elif p.type == 'grenade':
-                    player.grenades = min(player.grenades + 3, player.grenade_mag_size)
-                elif p.type == 'rifle':
-                    player.has_rifle = True
-                    player.weapon = 'rifle'
-                    player.rifle_mag = player.rifle_mag_size
-                    player.rifle_reserve += 60
-                elif p.type == 'rpg':
-                    player.rockets = min(player.rockets + 3, player.rocket_mag_size)
-                    player.weapon = 'rpg'
-                pickups.remove(p)
-                cx, cy = find_free_spot()
-                pickups.append(Pickup(cx, cy, random.choice(['health', 'pistol_ammo', 'grenade'])))
+                if p.type == 'health': player.medkits += 1
+                elif p.type == 'pistol_ammo': player.pistol_reserve += 30
+                elif p.type == 'rifle_ammo': player.rifle_reserve += 60
+                elif p.type == 'grenade': player.grenades = min(player.grenades + 3, player.grenade_mag_size)
+                elif p.type == 'rifle': player.has_rifle = True; player.weapon = 'rifle'; player.rifle_mag = player.rifle_mag_size; player.rifle_reserve += 60
+                elif p.type == 'rpg': player.rockets = min(player.rockets + 3, player.rocket_mag_size); player.weapon = 'rpg'
+                pickups.remove(p); pickups.append(Pickup(*find_free_spot(), random.choice(['health', 'pistol_ammo', 'grenade'])))
 
-        if player.cooldown > 0:
-            player.cooldown -= 1
-        if save_notification_timer > 0:
-            save_notification_timer -= 1
+        if player.cooldown > 0: player.cooldown -= 1
+        if save_notification_timer > 0: save_notification_timer -= 1
 
-        if player.wanted > 0 and len(cops) < player.wanted * 2:
-            if random.random() < 0.01 * difficulty_mult:
-                spawn_cops(cops, player, 1)
-                
-        if player.wanted >= 4 and len(military) < (player.wanted - 3) * 2:
-            if random.random() < 0.01 * difficulty_mult:
-                spawn_military(military, player, 1)
-                
-        if player.wanted >= 3 and len(helis) < player.wanted - 2:
-            if random.random() < 0.01 * difficulty_mult:
-                ang = random.uniform(0, math.tau)
-                hx = player.x + math.cos(ang) * 600
-                hy = player.y + math.sin(ang) * 600
-                helis.append(Helicopter(hx, hy))
-                
-        if player.wanted >= 5 and len(tanks) < player.wanted // 2:
-            if random.random() < 0.01 * difficulty_mult:
-                ang = random.uniform(0, math.tau)
-                tx = player.x + math.cos(ang) * 700
-                ty = player.y + math.sin(ang) * 700
-                nx, ny, hit = collides_wall(tx, ty, 25)
-                if not hit:
-                    tanks.append(Tank(tx, ty))
+        if player.wanted > 0 and len(cops) < player.wanted * 2 and random.random() < 0.01 * difficulty_mult: spawn_cops(cops, player, 1)
+        if player.wanted >= 4 and len(military) < (player.wanted - 3) * 2 and random.random() < 0.01 * difficulty_mult: spawn_military(military, player, 1)
+        if player.wanted >= 3 and len(helis) < player.wanted - 2 and random.random() < 0.01 * difficulty_mult:
+            helis.append(Helicopter(player.x + random.randint(-600, 600), player.y + random.randint(-600, 600)))
+        if player.wanted >= 5 and len(tanks) < player.wanted // 2 and random.random() < 0.01 * difficulty_mult:
+            tx, ty = player.x + random.randint(-700, 700), player.y + random.randint(-700, 700)
+            if not collides_wall(tx, ty, 25)[2]: tanks.append(Tank(tx, ty))
 
-        if player.health <= 0:
-            game_over = True
-
+        if player.health <= 0: game_over = True
         camera.update(player.x, player.y)
 
         screen.fill(GRASS)
         draw_world(screen, camera)
-
-        for p in pickups:
-            p.draw(screen, camera)
-
-        for car in cars:
-            car.draw(screen, camera)
-
-        for npc in npcs:
-            npc.draw(screen, camera)
-
-        if not player.in_car:
-            player.draw(screen, camera)
-
-        for cop in cops:
-            cop.draw(screen, camera)
-
-        for mil in military:
-            mil.draw(screen, camera)
-
-        for heli in helis:
-            heli.draw(screen, camera)
-            
-        for tank in tanks:
-            tank.draw(screen, camera)
-
-        for b in bullets:
-            b.draw(screen, camera)
-            
-        for g in grenades:
-            g.draw(screen, camera)
+        for p in pickups: p.draw(screen, camera)
+        for car in cars: car.draw(screen, camera)
+        for npc in npcs: npc.draw(screen, camera)
+        if not player.in_car: player.draw(screen, camera)
+        for cop in cops: cop.draw(screen, camera)
+        for mil in military: mil.draw(screen, camera)
+        for heli in helis: heli.draw(screen, camera)
+        for tank in tanks: tank.draw(screen, camera)
+        for b in bullets: b.draw(screen, camera)
+        for g in grenades: g.draw(screen, camera)
 
         draw_hud(screen, player)
         
         if save_notification_timer > 0:
-            alpha = min(255, save_notification_timer * 3)
-            s = font_mid.render("ИГРА СОХРАНЕНА", True, (100, 255, 100))
-            s.set_alpha(alpha)
+            s = font_mid.render("ИГРА СОХРАНЕНА", True, (100, 255, 100)); s.set_alpha(min(255, save_notification_timer * 3))
             screen.blit(s, (WIDTH//2 - s.get_width()//2, 200))
 
         if game_over:
-            overlay = pygame.Surface((WIDTH, HEIGHT))
-            overlay.set_alpha(180)
-            overlay.fill(BLACK)
+            overlay = pygame.Surface((WIDTH, HEIGHT)); overlay.set_alpha(180); overlay.fill(BLACK)
             screen.blit(overlay, (0, 0))
             msg = font_big.render("WASTED", True, (220, 30, 30))
             screen.blit(msg, (WIDTH//2 - msg.get_width()//2, HEIGHT//2 - 60))
             sub = font_mid.render("Нажми R чтобы начать заново", True, WHITE)
             screen.blit(sub, (WIDTH//2 - sub.get_width()//2, HEIGHT//2 + 30))
+            if keys[pygame.K_r]: return None
 
         pygame.display.flip()
 
-    pygame.quit()
-    sys.exit()
+    return None
+
+def try_enter_car(player, cars):
+    for car in cars:
+        if math.hypot(car.x - player.x, car.y - player.y) < 50:
+            if player.in_car is None:
+                player.in_car = car; car.driver = player; car.is_traffic = False; player.x, player.y = car.x, car.y
+            else:
+                car = player.in_car; car.driver = None
+                player.x, player.y = car.x + math.cos(car.angle + math.pi/2) * 50, car.y + math.sin(car.angle + math.pi/2) * 50
+                player.in_car = None
+            return
+
+def spawn_cops(cops, player, count):
+    for _ in range(count):
+        x, y = player.x + random.randint(-700, 700), player.y + random.randint(-700, 700)
+        x, y = max(TILE, min(x, MAP_W * TILE - TILE)), max(TILE, min(y, MAP_H * TILE - TILE))
+        if not collides_wall(x, y, 12)[2]: cops.append(Cop(x, y))
+
+def spawn_military(military, player, count):
+    for _ in range(count):
+        x, y = player.x + random.randint(-700, 700), player.y + random.randint(-700, 700)
+        x, y = max(TILE, min(x, MAP_W * TILE - TILE)), max(TILE, min(y, MAP_H * TILE - TILE))
+        if not collides_wall(x, y, 13)[2]: military.append(Military(x, y))
+
+def get_saves_list():
+    saves = []
+    if not os.path.exists(SAVE_DIR): return saves
+    for f in os.listdir(SAVE_DIR):
+        if f.endswith(".json"):
+            path = os.path.join(SAVE_DIR, f)
+            try:
+                with open(path, "r", encoding="utf-8") as file:
+                    data = json.load(file)
+                    saves.append({"filename": f, "path": path, "name": data.get("name", f), "time": data.get("time", 0)})
+            except: pass
+    saves.sort(key=lambda x: x["time"], reverse=True)
+    return saves
+
+def save_game_to_slot(save_data, name):
+    filename = f"{uuid.uuid4().hex[:8]}.json"
+    path = os.path.join(SAVE_DIR, filename)
+    save_data["name"] = name
+    save_data["time"] = time.time()
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(save_data, f, ensure_ascii=False, indent=2)
+
+def load_game_from_path(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f: return json.load(f)
+    except: return None
+
+def draw_main_menu(surf, rects, has_saves):
+    surf.fill((20, 20, 30))
+    title = font_big.render("GTA VI PYTHON", True, STAR_COLOR)
+    surf.blit(title, (WIDTH//2 - title.get_width()//2, 100))
+    
+    for (rect, text) in rects:
+        color = (100, 100, 150) if rect.collidepoint(pygame.mouse.get_pos()) else (50, 50, 70)
+        pygame.draw.rect(surf, color, rect); pygame.draw.rect(surf, WHITE, rect, 3)
+        t = font_mid.render(text, True, WHITE)
+        surf.blit(t, (rect.centerx - t.get_width()//2, rect.centery - t.get_height()//2))
+        
+    hint = font_small.render("ESC - выход", True, (150, 150, 150))
+    surf.blit(hint, (WIDTH//2 - hint.get_width()//2, HEIGHT - 40))
+
+def draw_saves_menu(surf, save_rects, saves, back_rect, delete_mode=False):
+    surf.fill((20, 20, 30))
+    title = font_mid.render("ВЫБЕРИТЕ СОХРАНЕНИЕ" if not delete_mode else "УДАЛИТЬ СОХРАНЕНИЕ", True, STAR_COLOR)
+    surf.blit(title, (WIDTH//2 - title.get_width()//2, 50))
+    
+    for i, (rect, save) in enumerate(save_rects):
+        if i >= len(saves): break
+        color = (150, 50, 50) if delete_mode else ((100, 100, 150) if rect.collidepoint(pygame.mouse.get_pos()) else (50, 50, 70))
+        pygame.draw.rect(surf, color, rect); pygame.draw.rect(surf, WHITE, rect, 2)
+        t_name = font_small.render(save["name"], True, WHITE)
+        t_time = font_small.render(time.strftime('%Y-%m-%d %H:%M', time.localtime(save["time"])), True, (150, 150, 150))
+        surf.blit(t_name, (rect.x + 10, rect.y + 5))
+        surf.blit(t_time, (rect.x + 10, rect.y + 25))
+
+    color = (100, 100, 150) if back_rect.collidepoint(pygame.mouse.get_pos()) else (50, 50, 70)
+    pygame.draw.rect(surf, color, back_rect); pygame.draw.rect(surf, WHITE, back_rect, 2)
+    t = font_mid.render("НАЗАД", True, WHITE)
+    surf.blit(t, (back_rect.centerx - t.get_width()//2, back_rect.centery - t.get_height()//2))
+
+def main():
+    load_settings()
+    state = "main"
+    player_obj = None
+    cars_data, npcs_data, pickups_data, cops_data, mil_data, helis_data, tanks_data = [], [], [], [], [], [], []
+    
+    rects = [
+        (pygame.Rect(WIDTH//2 - 150, 280, 300, 60), "НОВАЯ ИГРА"),
+        (pygame.Rect(WIDTH//2 - 150, 360, 300, 60), "ЗАГРУЗИТЬ"),
+        (pygame.Rect(WIDTH//2 - 150, 440, 300, 60), "НАСТРОЙКИ")
+    ]
+    back_rect = pygame.Rect(WIDTH//2 - 100, HEIGHT - 100, 200, 50)
+    save_rects = [(pygame.Rect(WIDTH//2 - 200, 100 + i * 60, 400, 50), None) for i in range(7)]
+    
+    input_active = False
+    input_text = ""
+    input_rect = pygame.Rect(WIDTH//2 - 150, 300, 300, 50)
+    save_btn_rect = pygame.Rect(WIDTH//2 - 100, 370, 200, 50)
+
+    while True:
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT: pygame.quit(); sys.exit()
+            if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    if state in ["main", "settings"]: pygame.quit(); sys.exit()
+                    elif state in ["load_menu", "save_menu", "settings"]: state = "main"
+                    elif state == "game" or state == "pause": state = "main"
+                if state == "game" and event.key == pygame.K_ESCAPE: state = "pause"
+                if state == "save_input":
+                    if event.key == pygame.K_BACKSPACE: input_text = input_text[:-1]
+                    elif event.key == pygame.K_RETURN: pass
+                    else: input_text += event.unicode
+                    
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                if state == "main":
+                    if rects[0][0].collidepoint(event.pos):
+                        state = "game"
+                        player_obj, cars_data, npcs_data, pickups_data, cops_data, mil_data, helis_data, tanks_data = game_loop()
+                        state = "main"
+                    elif rects[1][0].collidepoint(event.pos): state = "load_menu"
+                    elif rects[2][0].collidepoint(event.pos): state = "settings"
+                elif state in ["load_menu", "delete_menu"]:
+                    if back_rect.collidepoint(event.pos): state = "main"
+                    saves = get_saves_list()
+                    for i, (r, _) in enumerate(save_rects):
+                        if i < len(saves) and r.collidepoint(event.pos):
+                            if state == "load_menu":
+                                data = load_game_from_path(saves[i]["path"])
+                                if data:
+                                    state = "game"
+                                    player_obj, cars_data, npcs_data, pickups_data, cops_data, mil_data, helis_data, tanks_data = game_loop(data)
+                                    state = "main"
+                            elif state == "delete_menu":
+                                os.remove(saves[i]["path"])
+                                state = "main"
+                                break
+                elif state == "pause":
+                    # Обработка кнопок паузы
+                    pause_rects = [
+                        (pygame.Rect(WIDTH//2 - 150, 200, 300, 50), "ПРОДОЛЖИТЬ"),
+                        (pygame.Rect(WIDTH//2 - 150, 270, 300, 50), "СОХРАНИТЬ"),
+                        (pygame.Rect(WIDTH//2 - 150, 340, 300, 50), "ЗАГРУЗИТЬ"),
+                        (pygame.Rect(WIDTH//2 - 150, 410, 300, 50), "В ГЛАВНОЕ МЕНЮ"),
+                    ]
+                    if pause_rects[0][0].collidepoint(event.pos): state = "game" # Продолжить (логика возврата в цикл игры потребует рефакторинга игры в класс, но для простоты используем костыль с флагом)
+                    elif pause_rects[1][0].collidepoint(event.pos): state = "save_input"
+                    elif pause_rects[2][0].collidepoint(event.pos): state = "load_menu" # В реальном проекте нужно грузить прямо в игру
+                    elif pause_rects[3][0].collidepoint(event.pos): state = "main"
+                elif state == "save_input":
+                    if save_btn_rect.collidepoint(event.pos) and input_text:
+                        save_data = {
+                            "world": world, "traffic_lights": traffic_lights,
+                            "player": player_obj.to_dict() if player_obj else {},
+                            "cars": [{"x": c.x, "y": c.y, "angle": c.angle, "color": c.color, "is_traffic": c.is_traffic} for c in cars_data],
+                            "npcs": [{"x": n.x, "y": n.y, "color": n.color, "health": n.health} for n in npcs_data],
+                            "pickups": [{"x": p.x, "y": p.y, "type": p.type} for p in pickups_data],
+                            "cops": [{"x": c.x, "y": c.y} for c in cops_data],
+                            "military": [{"x": m.x, "y": m.y} for m in mil_data],
+                            "helis": [{"x": h.x, "y": h.y} for h in helis_data],
+                            "tanks": [{"x": t.x, "y": t.y} for t in tanks_data]
+                        }
+                        save_game_to_slot(save_data, input_text)
+                        state = "main"
+
+        if state == "main": draw_main_menu(screen, rects, bool(get_saves_list()))
+        elif state == "load_menu": draw_saves_menu(screen, save_rects, get_saves_list(), back_rect)
+        elif state == "delete_menu": draw_saves_menu(screen, save_rects, get_saves_list(), back_rect, delete_mode=True)
+        elif state == "settings":
+            surf = screen
+            surf.fill((20, 20, 30))
+            title = font_big.render("НАСТРОЙКИ", True, STAR_COLOR)
+            surf.blit(title, (WIDTH//2 - title.get_width()//2, 100))
+            surf.blit(font_mid.render("Уровень сложности:", True, WHITE), (WIDTH//2 - 150, 220))
+            diff_rects = [pygame.Rect(WIDTH//2 - 300, 280, 180, 60), pygame.Rect(WIDTH//2 - 90, 280, 180, 60), pygame.Rect(WIDTH//2 + 120, 280, 180, 60)]
+            for i, r in enumerate(diff_rects):
+                active = (i == DIFFICULTY_INDEX)
+                color = (100, 200, 100) if active else ((100, 100, 150) if r.collidepoint(pygame.mouse.get_pos()) else (50, 50, 70))
+                pygame.draw.rect(surf, color, r); pygame.draw.rect(surf, WHITE, r, 3)
+                t = font_mid.render(DIFFICULTIES[i], True, WHITE)
+                surf.blit(t, (r.centerx - t.get_width()//2, r.centery - t.get_height()//2))
+            pygame.draw.rect(surf, (100, 100, 150) if back_rect.collidepoint(pygame.mouse.get_pos()) else (50, 50, 70), back_rect)
+            pygame.draw.rect(surf, WHITE, back_rect, 2)
+            surf.blit(font_mid.render("НАЗАД", True, WHITE), (back_rect.centerx - 40, back_rect.centery - 15))
+            if pygame.mouse.get_pressed()[0]:
+                for i, r in enumerate(diff_rects):
+                    if r.collidepoint(pygame.mouse.get_pos()):
+                        DIFFICULTY_INDEX = i
+                        save_settings()
+                if back_rect.collidepoint(pygame.mouse.get_pos()): state = "main"
+        elif state == "pause":
+            pass
+        elif state == "save_input":
+            screen.fill((20, 20, 30))
+            screen.blit(font_big.render("СОХРАНЕНИЕ", True, STAR_COLOR), (WIDTH//2 - 200, 100))
+            pygame.draw.rect(screen, (40, 40, 40), input_rect)
+            pygame.draw.rect(screen, WHITE, input_rect, 2)
+            screen.blit(font_mid.render(input_text, True, WHITE), (input_rect.x + 10, input_rect.y + 10))
+            pygame.draw.rect(screen, (50, 70, 50), save_btn_rect)
+            pygame.draw.rect(screen, WHITE, save_btn_rect, 2)
+            screen.blit(font_mid.render("СОХРАНИТЬ", True, WHITE), (save_btn_rect.centerx - 70, save_btn_rect.centery - 15))
+
+        pygame.display.flip()
+        clock.tick(FPS)
 
 if __name__ == "__main__":
     main()
